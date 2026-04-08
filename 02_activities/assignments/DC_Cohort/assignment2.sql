@@ -23,8 +23,9 @@ Edit the appropriate columns -- you're making two edits -- and the NULL rows wil
 All the other rows will remain the same. */
 --QUERY 1
 
-
-
+SELECT 
+product_name || ', ' || IFNULL(product_size,' ')|| ' (' || IFNULL(product_qty_type, 'unit') || ')'
+FROM product;
 
 --END QUERY
 
@@ -41,8 +42,19 @@ HINT: One of these approaches uses ROW_NUMBER() and one uses DENSE_RANK().
 Filter the visits to dates before April 29, 2022. */
 --QUERY 2
 
+SELECT DISTINCT x.*
 
 
+FROM 
+
+(
+	SELECT 
+	customer_id
+	, market_date
+	, DENSE_RANK() OVER(PARTITION BY customer_id ORDER BY market_date ASC) as market_visits
+	FROM customer_purchases
+) x
+WHERE market_date < '2022-04-29';
 
 --END QUERY
 
@@ -53,8 +65,30 @@ only the customer’s most recent visit.
 HINT: Do not use the previous visit dates filter. */
 --QUERY 3
 
+--Query ranking market visits by most recent as of April 29:
+SELECT DISTINCT
+customer_id
+, market_date
+, DENSE_RANK() OVER(PARTITION BY customer_id ORDER BY market_date DESC) as market_visits
+FROM customer_purchases
+WHERE market_date < '2022-04-29';
 
+--Query that displays only the most recent visit based on the above language written as a subquery:
 
+SELECT x.customer_id, x.market_date
+
+FROM
+
+(
+	SELECT DISTINCT
+	customer_id
+	, market_date
+	, DENSE_RANK() OVER(PARTITION BY customer_id ORDER BY market_date DESC) as market_visits
+	FROM customer_purchases
+	WHERE market_date < '2022-04-29'
+) x
+
+WHERE market_visits = 1;
 
 --END QUERY
 
@@ -66,8 +100,12 @@ You can make this a running count by including an ORDER BY within the PARTITION 
 Filter the visits to dates before April 29, 2022. */
 --QUERY 4
 
-
-
+SELECT DISTINCT
+customer_id
+,product_id
+,COUNT(product_id) OVER (PARTITION BY product_id, customer_id) as purchase_count
+FROM customer_purchases
+WHERE market_date < '2022-04-29';
 
 --END QUERY
 
@@ -85,8 +123,12 @@ Remove any trailing or leading whitespaces. Don't just use a case statement for 
 Hint: you might need to use INSTR(product_name,'-') to find the hyphens. INSTR will help split the column. */
 --QUERY 5
 
-
-
+SELECT product_name
+,replace (CASE WHEN product_name LIKE '%-%' 
+	THEN substr(product_name,instr(product_name,'-'))
+	ELSE NULL
+	END,'- ','') as description
+FROM product;
 
 --END QUERY
 
@@ -94,8 +136,14 @@ Hint: you might need to use INSTR(product_name,'-') to find the hyphens. INSTR w
 /* 2. Filter the query to show any product_size value that contain a number with REGEXP. */
 --QUERY 6
 
-
-
+SELECT product_name
+,product_size
+,replace (CASE WHEN product_name LIKE '%-%' 
+	THEN substr(product_name,instr(product_name,'-'))
+	ELSE NULL
+	END,'- ','') as description
+FROM product
+WHERE product_size REGEXP '.*[0-9].*';
 
 --END QUERY
 
@@ -111,8 +159,51 @@ HINT: There are a possibly a few ways to do this query, but if you're struggling
 with a UNION binding them. */
 --QUERY 7
 
+--Temp table to find sales values grouped dates
+
+DROP TABLE IF EXISTS temp.sales_by_date;
+
+CREATE TABLE temp.sales_by_date AS
+
+SELECT DISTINCT market_date, SUM(quantity*cost_to_customer_per_qty) as sale_total 
+
+FROM customer_purchases
+
+GROUP BY market_date;
+
+--Temp table with a rank windowed function on the previous query to create "best day" and "worst day";
+
+DROP TABLE IF EXISTS temp.days_ranked;
+
+CREATE TABLE temp.days_ranked AS
+
+SELECT market_date 
+,sale_total 
+,DENSE_RANK() OVER(ORDER BY sale_total DESC) as ranking_descending 
+,DENSE_RANK() OVER(ORDER BY sale_total ASC) as ranking_ascending
+
+FROM temp.sales_by_date;
 
 
+--Query for best day
+
+SELECT market_date
+, sale_total as best_and_worst
+
+FROM days_ranked
+
+WHERE ranking_descending = 1
+
+UNION
+
+--Query for worst day
+
+SELECT market_date
+, sale_total
+
+FROM days_ranked
+
+WHERE ranking_ascending = 1;
 
 --END QUERY
 
@@ -132,8 +223,30 @@ How many customers are there (y).
 Before your final group by you should have the product of those two queries (x*y).  */
 --QUERY 8
 
+--sum of income per product (5*price cross-join with customer) per customer
 
+SELECT v.vendor_name
+,p.product_name 
+,COUNT(customer_id)*five_product_price as total_per_product
 
+FROM (
+	SELECT DISTINCT vendor_id
+	,product_id
+	,(original_price*5) as five_product_price
+	,customer_id
+
+	FROM vendor_inventory 
+
+	CROSS JOIN customer
+	) as i
+
+INNER JOIN vendor as v
+	ON v.vendor_id = i.vendor_id
+
+INNER JOIN product as p
+	ON p.product_id = i.product_id
+	
+GROUP BY v.vendor_name, p.product_name;
 
 --END QUERY
 
@@ -145,8 +258,13 @@ It should use all of the columns from the product table, as well as a new column
 Name the timestamp column `snapshot_timestamp`. */
 --QUERY 9
 
+DROP TABLE IF EXISTS product_units;
 
-
+CREATE TABLE product_units AS
+SELECT *
+, CURRENT_TIMESTAMP as snapshot_timestamp 
+FROM product
+WHERE product_qty_type = 'unit';
 
 --END QUERY
 
@@ -155,8 +273,10 @@ Name the timestamp column `snapshot_timestamp`. */
 This can be any product you desire (e.g. add another record for Apple Pie). */
 --QUERY 10
 
+INSERT INTO product_units
+VALUES(24, 'Sugar Pie', '10"','3','unit',CURRENT_TIMESTAMP);
 
-
+-- I repeated this query twice to create duplicates for Query 11
 
 --END QUERY
 
@@ -167,8 +287,13 @@ This can be any product you desire (e.g. add another record for Apple Pie). */
 HINT: If you don't specify a WHERE clause, you are going to have a bad time.*/
 --QUERY 11
 
-
-
+DELETE FROM product_units
+WHERE snapshot_timestamp IN (
+	SELECT min(snapshot_timestamp)
+	FROM product_units
+	WHERE product_id = '24' 
+	)  
+; 
 
 --END QUERY
 
@@ -191,7 +316,21 @@ Finally, make sure you have a WHERE statement to update the right row,
 When you have all of these components, you can run the update statement. */
 --QUERY 12
 
+ALTER TABLE product_units
+ADD current_quantity INT;
 
+UPDATE product_units
+
+SET current_quantity = (SELECT quantity
+	FROM vendor_inventory
+	WHERE market_date IN(
+		SELECT
+		max(market_date)
+		FROM vendor_inventory
+		WHERE product_id = product_units.product_id
+		)
+	)
+	,current_quantity = coalesce(current_quantity, '0');
 
 
 --END QUERY
